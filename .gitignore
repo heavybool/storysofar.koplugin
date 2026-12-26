@@ -1,0 +1,4 @@
+.DS_Store
+._*
+# Never commit real API keys
+configuration.lua
