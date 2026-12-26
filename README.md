@@ -1,5 +1,7 @@
 # Story So Far for KOReader
 
+> **Vibecoded with AI.** I built this with Claude. It's just a cool idea I wanted to share.
+
 Put a book down for two weeks and forgotten who everyone is? This KOReader plugin writes a recap and an X-Ray (characters, places, terms) from the part of the book you have actually read. When you start the next book in a series, it brings its notes on the earlier ones along.
 
 ## What it does
