@@ -1,11 +1,78 @@
 -- Logic with no KOReader UI: prompts, requests, replies, costs.
 local Core = {}
 
--- price = USD per million tokens (input, output); Gemini's from 1 Jan 2027, DeepSeek's peak.
-Core.providers = {
-    gemini = { label = "Gemini 3.8 Flash", model = "gemini-3.8-flash", price = { 1.50, 7.50 } },
-    deepseek = { label = "DeepSeek Flash", model = "deepseek-flash", price = { 0.30, 1.20 } },
+-- Every service here takes the reader's own key. price = USD per million tokens
+-- (input, output), checked December 2026; Gemini 3.8's is the one from 1 Jan 2027.
+-- effort = how long the model thinks before answering, where the service lets us say.
+Core.services = {
+    { id = "gemini", label = "Google Gemini", style = "gemini",
+        url = "https://generativelanguage.googleapis.com/v1beta/models/", models = {
+        { id = "gemini-3.8-flash", label = "Gemini 3.8 Flash", price = { 1.50, 7.50 }, effort = "low" },
+        { id = "gemini-3.5-flash-lite", label = "Gemini 3.5 Flash-Lite", price = { 0.30, 2.50 } },
+    } },
+    { id = "claude", label = "Anthropic Claude", style = "claude",
+        url = "https://api.anthropic.com/v1/messages", models = {
+        { id = "claude-opus-5-6", label = "Claude Opus 5.6", price = { 4, 20 }, effort = "low", fallbacks = true },
+        { id = "claude-sonnet-5-6", label = "Claude Sonnet 5.6", price = { 2, 10 }, effort = "low", fallbacks = true },
+        { id = "claude-haiku-5-5", label = "Claude Haiku 5.5", price = { 0.10, 0.50 }, effort = "low" },
+    } },
+    { id = "openai", label = "OpenAI", url = "https://api.openai.com/v1", limit = "max_completion_tokens", models = {
+        { id = "gpt-6.2-sol", label = "GPT-6.2 Sol", price = { 2, 10 }, effort = "low" },
+        { id = "gpt-6.1-terra", label = "GPT-6.1 Terra", price = { 1, 5 }, effort = "low" },
+        { id = "gpt-6-luna", label = "GPT-6 Luna", price = { 0.10, 0.50 }, effort = "low" },
+    } },
+    { id = "deepseek", label = "DeepSeek", url = "https://api.deepseek.com", models = {
+        { id = "deepseek-flash", label = "DeepSeek Flash", price = { 0.30, 1.20 } },
+    } },
+    { id = "mistral", label = "Mistral", url = "https://api.mistral.ai/v1", models = {
+        { id = "mistral-large-4-0", label = "Mistral Large 4", price = { 0.70, 2.10 } },
+        { id = "mistral-5-flash", label = "Mistral 5 Flash", price = { 0.21, 0.60 } },
+    } },
+    { id = "xai", label = "xAI Grok", url = "https://api.x.ai/v1", models = {
+        { id = "grok-4.7", label = "Grok 4.7", price = { 2, 6 }, effort = "low" },
+    } },
+    { id = "openrouter", label = "OpenRouter (many models)", url = "https://openrouter.ai/api/v1", models = {} },
+    -- Anything that speaks the OpenAI chat format: Groq, Together, Ollama, LM Studio...
+    { id = "custom", label = "Other service or own server", models = {}, own_url = true },
 }
+
+function Core.service(id)
+    for _, s in ipairs(Core.services) do
+        if s.id == id then return s end
+    end
+end
+
+-- What to call: a listed model, or any model name the reader typed.
+function Core.choice(service_id, model_id, own_url)
+    local s = Core.service(service_id) or Core.services[1]
+    if model_id == "" then model_id = nil end
+    local found
+    for _, m in ipairs(s.models) do
+        if m.id == model_id then found = m end
+    end
+    if not found then found = model_id and { id = model_id, label = model_id } or (#s.models == 1 and s.models[1]) end
+    if not found and s.id == "gemini" then found = s.models[1] end -- the default before a choice is made
+    found = found or {} -- no model yet: the caller asks for one
+    local url = s.url
+    if s.own_url then url = own_url end
+    return { service = s, model = found.id, label = found.label, price = found.price, effort = found.effort,
+        fallbacks = found.fallbacks, url = url }
+end
+
+-- Book text and keys only travel unencrypted to a machine on the reader's own network.
+function Core.checkUrl(url)
+    url = tostring(url or ""):gsub("%s", ""):gsub("/+$", ""):gsub("/chat/completions$", "")
+    local scheme, host, rest = url:match("^(https?)://([%w%.%-]+)(.*)$")
+    if not scheme or not (rest == "" or rest:match("^:%d+$") or rest:match("^:%d+/") or rest:match("^/")) or url:find("@", 1, true) then return nil, "Please enter an address starting with https://" end
+    if scheme == "http" then
+        local x, y, z, w = host:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+        x, y = tonumber(x), tonumber(y)
+        local near = host == "localhost" or host:match("%.local$") or (w and z and (x == 10 or x == 127
+            or (x == 192 and y == 168) or (x == 172 and y >= 16 and y <= 31)))
+        if not near then return nil, "http:// is only allowed for a computer on your own network. Use https:// instead." end
+    end
+    return url
+end
 
 local RULES = [[
 You help a reader remember a book they are part way through.
@@ -319,50 +386,88 @@ function Core.tail(text, max)
 end
 
 -- Rough: 4 characters per token; notes add ~6k tokens in and ~8k out per part.
-function Core.estimate(provider, chars, parts)
-    local price = Core.providers[provider].price
+function Core.estimate(price, chars, parts)
+    if not price then return nil end
     local input = chars / 4 + parts * 6000
     return (input * price[1] + parts * 8000 * price[2]) / 1e6
 end
 
-function Core.request(provider, key, prompt)
-    local model = Core.providers[provider].model
-    if provider == "gemini" then
-        return "https://generativelanguage.googleapis.com/v1beta/models/" .. model .. ":generateContent",
+-- Returns the address, headers and body for one question to the chosen model.
+function Core.request(choice, key, prompt)
+    local style = choice.service.style
+    if style == "gemini" then
+        return choice.url .. choice.model .. ":generateContent",
             { ["x-goog-api-key"] = key },
             { systemInstruction = { parts = { { text = Core.system } } },
               contents = { { role = "user", parts = { { text = prompt } } } },
-              generationConfig = { maxOutputTokens = 16000, thinkingConfig = { thinkingLevel = "low" } } }
+              generationConfig = { maxOutputTokens = 16000,
+                  thinkingConfig = choice.effort and { thinkingLevel = choice.effort } or nil } }
+    elseif style == "claude" then
+        return choice.url,
+            { ["x-api-key"] = key, ["anthropic-version"] = "2026-10-21",
+              ["anthropic-beta"] = choice.fallbacks and "server-side-fallback-2026-07-01" or nil },
+            { model = choice.model, max_tokens = 16000, system = Core.system,
+              output_config = choice.effort and { effort = choice.effort } or nil,
+              -- If a safety filter stops the model by mistake, another Claude model finishes the job.
+              fallbacks = choice.fallbacks and "default" or nil,
+              messages = { { role = "user", content = prompt } } }
     end
-    return "https://api.deepseek.com/chat/completions",
-        { ["Authorization"] = "Bearer " .. key },
-        { model = model, max_tokens = 16000,
+    return choice.url .. "/chat/completions",
+        { ["Authorization"] = key and "Bearer " .. key or nil },
+        { model = choice.model, [choice.service.limit or "max_tokens"] = 16000, reasoning_effort = choice.effort,
           messages = { { role = "system", content = Core.system }, { role = "user", content = prompt } } }
 end
 
--- Returns text, or nil and a readable reason.
-function Core.reply(provider, status, data)
-    if type(data) ~= "table" then return nil, "Unreadable reply (HTTP " .. tostring(status) .. ")." end
-    if status ~= 200 then
-        local msg = type(data.error) == "table" and data.error.message
-        return nil, "HTTP " .. tostring(status) .. ": " .. tostring(msg or "request failed")
-    end
-    local text, stop
-    if provider == "gemini" then
-        local c = data.candidates and data.candidates[1]
-        stop = c and c.finishReason
-        local out = {}
-        for _, p in ipairs(c and c.content and c.content.parts or {}) do
-            if type(p.text) == "string" and not p.thought then out[#out + 1] = p.text end
+local HINTS = {
+    [401] = "Check the API key.",
+    [402] = "The account may be out of credit.",
+    [403] = "Check the API key, and that it may use this model.",
+    [404] = "Check the model name.",
+    [429] = "Too many requests, or the account is out of credit.",
+}
+
+local FINISHED = { STOP = true, stop = true, end_turn = true, stop_sequence = true }
+local CUT_OFF = { MAX_TOKENS = true, length = true, max_tokens = true, model_context_window_exceeded = true }
+
+-- Text blocks only, without the model's thinking.
+local function join(blocks)
+    local out = {}
+    for _, b in ipairs(type(blocks) == "table" and blocks or {}) do
+        if type(b) == "table" and type(b.text) == "string" and not b.thought and (b.type or "text") == "text" then
+            out[#out + 1] = b.text
         end
-        text = table.concat(out)
-    else
-        local c = data.choices and data.choices[1]
-        stop = c and c.finish_reason
-        text = c and c.message and c.message.content
     end
-    if stop == "MAX_TOKENS" or stop == "length" then return nil, "The reply was cut off. Nothing was saved from it." end
-    if type(text) ~= "string" or text == "" then return nil, "Empty reply (" .. tostring(stop) .. ")." end
+    return table.concat(out)
+end
+
+-- Returns text, or nil and a readable reason.
+function Core.reply(choice, status, data)
+    if status ~= 200 then
+        local e = type(data) == "table" and (data.error or data.message or data.detail)
+        if type(e) == "table" then e = e.message end
+        return nil, "HTTP " .. tostring(status) .. ": " .. (type(e) == "string" and e or "request failed")
+            .. (HINTS[status] and "\n\n" .. HINTS[status] or "")
+    end
+    if type(data) ~= "table" then return nil, "Unreadable reply (HTTP " .. tostring(status) .. ")." end
+    local style, text, stop = choice.service.style, nil, nil
+    if style == "gemini" then
+        local c = type(data.candidates) == "table" and data.candidates[1]
+        stop = c and c.finishReason
+        text = join(c and type(c.content) == "table" and c.content.parts)
+    elseif style == "claude" then
+        stop = data.stop_reason
+        text = join(data.content)
+    else
+        local c = type(data.choices) == "table" and data.choices[1]
+        stop = c and c.finish_reason
+        text = c and type(c.message) == "table" and c.message.content
+        if type(text) == "table" then text = join(text) end
+    end
+    if CUT_OFF[stop] then return nil, "The reply was cut off. Nothing was saved from it." end
+    if type(stop) == "string" and stop ~= "" and not FINISHED[stop] then
+        return nil, "The model stopped early (" .. stop .. "). Nothing was saved from it. Another model may work."
+    end
+    if type(text) ~= "string" or text == "" then return nil, "Empty reply. Please try again." end
     return text
 end
 

@@ -18,21 +18,29 @@ local Core = dofile(DIR .. "core.lua")
 
 local PART_BYTES = 200000   -- most new book text sent in one request
 local RECENT_BYTES = 100000 -- unsummarised text sent with a question
+local NOVEL = 1000000       -- characters in the example book behind the menu's prices
 local PAGE_STEP = 10
+local KEYS = DataStorage:getSettingsDir() .. "/storysofar_keys.lua"
 local ARCHIVE = DataStorage:getSettingsDir() .. "/storysofar_series.lua" -- notes by series, for later books
 
 local StorySoFar = WidgetContainer:extend{ name = "storysofar", is_doc_only = true }
 
 local function say(text) UIManager:show(InfoMessage:new{ text = text }) end
 
-local function providerName()
-    local p = G_reader_settings:readSetting("storysofar_provider")
-    return Core.providers[p] and p or "gemini"
+local function setting(name) return G_reader_settings:readSetting("storysofar_" .. name) end
+
+-- The service and model in use.
+local function chosen()
+    return Core.choice(setting("provider"), setting("model"), setting("custom_url"))
 end
 
-local function apiKey(provider)
+-- Keys typed on the device have their own file, away from the plugin (so updating it
+-- keeps them) and from KOReader's main settings (which people post in bug reports).
+local function apiKey(service)
+    local typed = LuaSettings:open(KEYS):readSetting(service)
+    if type(typed) == "string" and typed ~= "" then return typed end
     local ok, keys = pcall(dofile, DIR .. "keys.lua")
-    local key = ok and type(keys) == "table" and keys[provider]
+    local key = ok and type(keys) == "table" and keys[service]
     if type(key) == "string" and key ~= "" then return key end
 end
 
@@ -59,20 +67,20 @@ local function whenConnected(callback)
 end
 
 -- Runs in a subprocess so the screen stays responsive and a tap cancels.
-local function call(provider, key, prompt, label)
+local function call(choice, key, prompt, label)
     local done, out = Trapper:dismissableRunInSubprocess(function()
         local ok, result = pcall(function()
-            local https = require("ssl.https")
+            local url, headers, body = Core.request(choice, key, prompt)
+            local http = require(url:match("^https:") and "ssl.https" or "socket.http")
             local ltn12 = require("ltn12")
             local json = require("json")
             local socketutil = require("socketutil")
-            local url, headers, body = Core.request(provider, key, prompt)
             body = json.encode(body)
             headers["Content-Type"] = "application/json"
             headers["Content-Length"] = tostring(#body)
             -- Wi-Fi can need a moment before lookups work. Nothing has been sent when
             -- a lookup fails, so trying again cannot be charged twice.
-            local host = url:match("^https://([^/]+)")
+            local host = url:match("^https?://([^/:]+)")
             local socket = require("socket")
             for _ = 1, 5 do
                 if socket.dns.toip(host) then break end
@@ -81,12 +89,12 @@ local function call(provider, key, prompt, label)
             end
             local sink = {}
             socketutil:set_timeout(120, 300)
-            local _, status = https.request{ url = url, method = "POST", headers = headers,
+            local _, status = http.request{ url = url, method = "POST", headers = headers,
                 source = ltn12.source.string(body), sink = ltn12.sink.table(sink) }
             socketutil:reset_timeout()
             local decoded_ok, data = pcall(json.decode, table.concat(sink))
             if type(status) ~= "number" then return "ERR\nNo connection: " .. tostring(status) end
-            local text, err = Core.reply(provider, status, decoded_ok and data or nil)
+            local text, err = Core.reply(choice, status, decoded_ok and data or nil)
             return text and ("OK\n" .. text) or ("ERR\n" .. err)
         end)
         return ok and result or ("ERR\n" .. tostring(result))
@@ -97,7 +105,15 @@ local function call(provider, key, prompt, label)
         return nil, _("Cancelled.")
     end
     local tag, rest = tostring(out):match("^(%u+)\n(.*)$")
-    logger.info("storysofar: request", provider, tag == "OK" and "ok" or ("failed: " .. tostring(rest)))
+    -- Some services quote the key back in their errors; keep it off the screen and out of the log.
+    if tag ~= "OK" and rest and key then
+        local at, to = rest:find(key, 1, true)
+        while at do
+            rest = rest:sub(1, at - 1) .. "[key]" .. rest:sub(to + 1)
+            at, to = rest:find(key, at + 5, true)
+        end
+    end
+    logger.info("storysofar: request", choice.service.id, choice.model, tag == "OK" and "ok" or ("failed: " .. tostring(rest)))
     if tag == "OK" then return rest end
     return nil, rest or _("No reply. Please try again.")
 end
@@ -230,6 +246,121 @@ function StorySoFar:show(kind)
     UIManager:show(TextViewer:new{ title = TITLES[kind], text = text })
 end
 
+-- The model and key to use, or nil after asking for whatever is missing. `again` runs once it is there.
+function StorySoFar:ready(again)
+    local choice = chosen()
+    local s = choice.service
+    if s.own_url and not choice.url then self:askUrl(again) return end
+    if not choice.model then self:askModel(s, again) return end
+    local key = apiKey(s.id)
+    if not key and not s.own_url then self:askKey(s, again) return end
+    return choice, key
+end
+
+-- One line of text, saved through `save`, which may return a message to refuse it.
+local function askText(title, hint, text, save, again, extra)
+    local dialog
+    local row = {
+        { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+    }
+    if extra then
+        row[2] = { text = extra.text, callback = function() UIManager:close(dialog) extra.callback() end }
+    end
+    row[#row + 1] = { text = _("Save"), is_enter_default = true, callback = function()
+        local value = dialog:getInputText():gsub("%s", "")
+        if value == "" then return end
+        local problem = save(value)
+        if problem then return say(problem) end
+        UIManager:close(dialog)
+        if again then again() end
+    end }
+    dialog = InputDialog:new{ title = title, input = text, input_hint = hint, buttons = { row } }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function StorySoFar:askKey(s, again)
+    local store = LuaSettings:open(KEYS)
+    local function put(value)
+        store:saveSetting(s.id, value)
+        store:flush()
+    end
+    askText(_("API key") .. ": " .. s.label, _("Paste or type your key"), nil, put, again,
+        store:readSetting(s.id) and { text = _("Remove"), callback = function() put(nil) end })
+end
+
+function StorySoFar:askModel(s, again)
+    local typed = setting("provider") == s.id and setting("model") or nil
+    askText(_("Model name") .. ": " .. s.label, s.id == "openrouter" and "company/model" or _("Exactly as the service writes it"), typed,
+        function(value) self:useModel(s, value) end, again)
+end
+
+function StorySoFar:askUrl(again)
+    askText(_("Server address (OpenAI format)"), "https://example.com/v1", setting("custom_url"), function(value)
+        local url, problem = Core.checkUrl(value)
+        if not url then return problem end
+        G_reader_settings:saveSetting("storysofar_custom_url", url)
+    end, again)
+end
+
+function StorySoFar:useModel(s, model)
+    G_reader_settings:saveSetting("storysofar_provider", s.id)
+    G_reader_settings:saveSetting("storysofar_model", model)
+end
+
+function StorySoFar:serviceMenu()
+    local menu = {}
+    for _i, s in ipairs(Core.services) do
+        local items = {}
+        local function using(model)
+            local c = chosen()
+            return c.service == s and c.model == model
+        end
+        for _j, m in ipairs(s.models) do
+            items[#items + 1] = {
+                text = string.format(_("%s (about $%.2f a novel)"), m.label, Core.estimate(m.price, NOVEL, NOVEL / PART_BYTES)),
+                radio = true,
+                checked_func = function() return using(m.id) end,
+                callback = function()
+                    self:useModel(s, m.id)
+                    if not apiKey(s.id) then self:askKey(s) end
+                end,
+            }
+        end
+        items[#items + 1] = {
+            text_func = function()
+                local c = chosen()
+                local other = c.service == s and c.model and not c.price
+                return other and _("Other model") .. ": " .. c.model or _("Other model...")
+            end,
+            radio = true,
+            checked_func = function()
+                local c = chosen()
+                return c.service == s and c.model ~= nil and not c.price
+            end,
+            callback = function()
+                self:askModel(s, function() if not apiKey(s.id) and not s.own_url then self:askKey(s) end end)
+            end,
+        }
+        if s.own_url then
+            items[#items + 1] = {
+                text_func = function() return _("Address") .. ": " .. (setting("custom_url") or _("not set")) end,
+                callback = function() self:askUrl() end,
+            }
+        end
+        items[#items + 1] = {
+            text_func = function() return _("API key") .. ": " .. (apiKey(s.id) and _("saved") or s.own_url and _("none (optional)") or _("not set")) end,
+            callback = function() self:askKey(s) end,
+        }
+        menu[#menu + 1] = {
+            text = s.label,
+            checked_func = function() return chosen().service == s end,
+            sub_item_table = items,
+        }
+    end
+    return menu
+end
+
 -- Bring the saved notes up to the current page, then show `kind`.
 function StorySoFar:run(kind)
     local _s, settled = self:series()
@@ -254,9 +385,8 @@ function StorySoFar:run(kind)
 end
 
 function StorySoFar:update(kind, notes, here)
-    local provider = providerName()
-    local key = apiKey(provider)
-    if not key then return say(_("No key for this model. Add it to keys.lua in storysofar.koplugin.")) end
+    local choice, key = self:ready(function() self:update(kind, notes, here) end)
+    if not choice then return end
     Trapper:wrap(function()
         local parts = self:parts(notes, here)
         if #parts == 0 then
@@ -265,14 +395,16 @@ function StorySoFar:update(kind, notes, here)
         end
         local chars = 0
         for _, p in ipairs(parts) do chars = chars + #p.text end
-        local cost = Core.estimate(provider, chars, #parts)
-        local question = string.format("%s\n\nNew text: about %d thousand characters, in %d part(s).\nRough cost: %.0f cents.",
-            Core.providers[provider].label, math.ceil(chars / 1000), #parts, math.max(1, cost * 100))
+        local cost = Core.estimate(choice.price, chars, #parts)
+        local question = string.format("%s\n\nNew text: about %d thousand characters, in %d part(s).\n%s",
+            choice.label, math.ceil(chars / 1000), #parts,
+            cost and (cost < 0.015 and "Rough cost: 1 cent or less." or string.format("Rough cost: %.0f cents.", cost * 100))
+                or "Cost: not known for this model. Check its price first.")
         if not Trapper:confirm(question, _("Cancel"), _("Update")) then return end
         whenConnected(function()
             Trapper:wrap(function()
                 for i, part in ipairs(parts) do
-                    local reply, err = call(provider, key, Core.updatePrompt(notes, part.text),
+                    local reply, err = call(choice, key, Core.updatePrompt(notes, part.text),
                         string.format(_("Summarising part %d of %d..."), i, #parts))
                     local new = reply and Core.parseNotes(reply, notes)
                     if not new then
@@ -310,9 +442,8 @@ function StorySoFar:ask()
 end
 
 function StorySoFar:answer(question)
-    local provider = providerName()
-    local key = apiKey(provider)
-    if not key then return say(_("No key for this model. Add it to keys.lua in storysofar.koplugin.")) end
+    local choice, key = self:ready(function() self:answer(question) end)
+    if not choice then return end
     whenConnected(function()
         Trapper:wrap(function()
             local notes, here = self:notes(), self:here()
@@ -324,7 +455,7 @@ function StorySoFar:answer(question)
             local texts = {}
             for _, p in ipairs(self:parts(from, here)) do texts[#texts + 1] = p.text end
             local recent = Core.tail(table.concat(texts, "\n"), RECENT_BYTES)
-            local reply, err = call(provider, key, Core.askPrompt(notes, recent, question), _("Thinking..."))
+            local reply, err = call(choice, key, Core.askPrompt(notes, recent, question), _("Thinking..."))
             UIManager:show(TextViewer:new{ title = question, text = reply or err })
         end)
     end)
@@ -558,15 +689,6 @@ function StorySoFar:onStorySoFarXray() self:run("xray") return true end
 function StorySoFar:onStorySoFarAsk() self:ask() return true end
 
 function StorySoFar:addToMainMenu(menu_items)
-    local models = {}
-    for _, id in ipairs{ "gemini", "deepseek" } do
-        models[#models + 1] = {
-            text = Core.providers[id].label,
-            radio = true,
-            checked_func = function() return providerName() == id end,
-            callback = function() G_reader_settings:saveSetting("storysofar_provider", id) end,
-        }
-    end
     menu_items.storysofar = {
         text = _("Story So Far"),
         sorting_hint = "tools",
@@ -584,7 +706,8 @@ function StorySoFar:addToMainMenu(menu_items)
                 if s then return string.format("%s: %s, %g", _("Series"), s.name, s.index) end
                 return settled and _("Series: none") or _("Series: not set")
             end, callback = function() self:askSeries() end },
-            { text = _("Model"), sub_item_table = models },
+            { text_func = function() return _("AI service") .. ": " .. (chosen().label or chosen().service.label) end,
+                sub_item_table = self:serviceMenu() },
             { text = _("Rebuild from scratch"), callback = function() self:rebuild() end },
         },
     }
