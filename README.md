@@ -6,7 +6,9 @@
 
 ![Character list, a character across three books, and a recap](images/0-hero.png)
 
-Put a book down for two weeks and forgotten who everyone is? This KOReader plugin writes a recap and an X-Ray (characters, places, terms) from the part of the book you have actually read. When you start the next book in a series, it brings its notes on the earlier ones along.
+A small, simple recap and X-Ray plugin. It reads only the part of the book you have read, then gives you a recap and a list of characters, places and terms. I made it for my own reading and am sharing it in case it suits someone else.
+
+**Want more features?** Look at [X-Ray](https://github.com/ultimatejimmy/koreader-xray-plugin), [KOAssistant](https://github.com/zeeyado/koassistant.koplugin) or [Assistant](https://github.com/omer-faruq/assistant.koplugin) first. They are more mature and do more. See [Similar plugins](#similar-plugins).
 
 ## What it does
 
@@ -60,11 +62,17 @@ For books you read before installing this, you can write your own background in 
 
 ## Tested on
 
-One Kobo, KOReader v2026.07.2, with EPUBs and Gemini. Other devices, PDFs and DeepSeek have not been tested on real hardware. Scanned pages without text do not work. Reports are welcome in Issues; please include your device, KOReader version, and the `storysofar` lines from `crash.log`.
+One Kobo, KOReader v2026.07.2, with EPUBs and Gemini. This public copy has two small changes from the one I use (how it loads API keys and guesses a series), which have only been tested off the device. Other devices, PDFs and DeepSeek have not been tested on real hardware. Scanned pages without text do not work. Reports are welcome in Issues; please include your device, KOReader version, and the `storysofar` lines from `crash.log`.
 
 ## Similar plugins
 
-[Assistant](https://github.com/omer-faruq/assistant.koplugin), [KOAssistant](https://github.com/zeeyado/koassistant.koplugin) and [X-Ray](https://github.com/ultimatejimmy/koreader-xray-plugin) also offer AI X-Ray features, and the first two do much more besides. This one is small and built around reading a series.
+These came first, and all three offer spoiler-limited X-Rays and recaps:
+
+- **[X-Ray](https://github.com/ultimatejimmy/koreader-xray-plugin)** by ultimatejimmy: the closest to this one. It also carries notes over from earlier books in a series, can update by itself as you read, and has easier API key setup.
+- **[KOAssistant](https://github.com/zeeyado/koassistant.koplugin)** by zeeyado: X-Rays that are shared across a series, plus chat, quizzes and much more.
+- **[Assistant](https://github.com/omer-faruq/assistant.koplugin)** by omer-faruq: a broad AI helper with translation, dictionary and custom prompts.
+
+The case for this one is that it's small: two main code files, few settings, and nothing sent until you confirm.
 
 ## Credits and licence
 
