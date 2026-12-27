@@ -1,3 +1,5 @@
+<p align="center"><img src="images/logo.svg" alt="Story So Far logo" width="480"></p>
+
 # Story So Far for KOReader
 
 > **Vibecoded with AI.** I built this with Claude. It's just a cool idea I wanted to share.
