@@ -2,6 +2,8 @@
 
 > **Vibecoded with AI.** I built this with Claude. It's just a cool idea I wanted to share.
 
+![Character list, a character across three books, and a recap](images/0-hero.png)
+
 Put a book down for two weeks and forgotten who everyone is? This KOReader plugin writes a recap and an X-Ray (characters, places, terms) from the part of the book you have actually read. When you start the next book in a series, it brings its notes on the earlier ones along.
 
 ## What it does
@@ -11,6 +13,18 @@ Put a book down for two weeks and forgotten who everyone is? This KOReader plugi
 - **Chapter notes:** a short note on each chapter, kept as you go.
 - **Ask a question:** answered from your notes and the text you have read.
 - **Series memory:** in book 3, a character's entry shows this book first, then what your notes said in books 2 and 1. Notes from later books are never shown in an earlier one.
+
+## What it looks like
+
+| Characters across a series | Recap | Character list |
+|---|---|---|
+| ![The Scarecrow's entry, with notes from three books](images/1-series-xray.png) | ![Recap of the story so far](images/5-recap.png) | ![List of characters](images/2-characters.png) |
+
+| Hold a name | Tap X-Ray | Cost shown first |
+|---|---|---|
+| ![Dictionary window with an X-Ray button](images/3-hold-a-name.png) | ![Dorothy's entry, with notes from two books](images/3b-x-ray-card.png) | ![Update window with a rough cost](images/4-cost-first.png) |
+
+*These are simulated screens, not device screenshots. They are drawn at Kobo Clara Colour size with KOReader's fonts and icons. The example notes were written for this page, and are about L. Frank Baum's public-domain Oz books. They contain spoilers for the first three.*
 
 ## About spoilers
 
